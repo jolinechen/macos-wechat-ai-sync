@@ -1,0 +1,15 @@
+# Local state, DBs, credentials, OS junk
+.DS_Store
+__pycache__/
+*.py[cod]
+*.sqlite
+*.sqlite3
+*.sqlite-shm
+*.sqlite-wal
+*.db
+*.key
+*passphrase*
+daily_state/
+.venv/
+venv/
+.env
