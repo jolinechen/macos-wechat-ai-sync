@@ -12,22 +12,37 @@
 
 ---
 
-## Quick Start for Any AI Agent
+## 怎么用（给其他人 / 零基础用户的两种接入方式） / Quick Start
 
-### Option A — Install as an Agent Skill
+### 方式一：自己装好 Skill（适合会用终端或已有 Skills 目录的用户）
 
 ```bash
-# Clone into your local skills directory (examples: ~/.agents/skills, ~/.codex/skills, ~/.claude/skills)
+# 克隆到本地任意 Agent Skills 目录（如 ~/.agents/skills、~/.codex/skills、~/.claude/skills、~/.workbuddy/skills）
 git clone https://github.com/jolinechen/macos-wechat-ai-sync.git ~/.agents/skills/macos-wechat-ai-sync
 ```
 
-Then tell your AI Agent:
+装好后直接对你的 AI 说：
 
-> Read `SKILL.md` in `macos-wechat-ai-sync`. Run `python3 scripts/wechat_daily_extract.py doctor` first, help me install any missing prerequisites (`weflow-cli` / venv), pass `--self-test`, and summarize today's redacted WeChat digest (`*.safe.md`).
+> 帮我运行 `macos-wechat-ai-sync`：先执行 `python3 scripts/wechat_daily_extract.py doctor` 诊断本机环境，缺依赖就按 `SKILL.md` 帮我装齐并通过 `--self-test`，完成后帮我提取并总结今天的微信脱敏日摘要（`*.safe.md`）。
 
-### Option B — Zero-Install Prompt
+---
 
-Paste this GitHub repo link to Codex / Claude Code / Antigravity / WorkBuddy and ask it to follow `SKILL.md` from Step 0.
+### 方式二：完全不懂代码，直接把这句话连同仓库链接发给你的 AI
+
+不用自己建目录或敲命令，打开你的 AI Agent（Codex / Antigravity / Claude Code / WorkBuddy），**直接复制下面整段发给它即可**：
+
+> 帮我查看并配置 `https://github.com/jolinechen/macos-wechat-ai-sync` 这个 Skill：  
+> 1. 先拉取或克隆仓库并读取里面的 `SKILL.md`，严格遵守安全红线（只读、不泄露口令、只看脱敏视图）；  
+> 2. 运行 `python3 scripts/wechat_daily_extract.py doctor` 诊断我的 Mac 环境，按提示帮我补全 `weflow-cli` 依赖并通过 `--self-test` 验收；  
+> 3. 到需要我输入微信解密口令或操作微信的那一步停下来提示我；  
+> 4. 配置完成后帮我拉取并总结今天的微信脱敏日摘要。
+
+<details>
+<summary>English Zero-Install Prompt (Click to expand)</summary>
+
+> Please inspect and set up `https://github.com/jolinechen/macos-wechat-ai-sync`: read `SKILL.md`, follow all safety boundaries strictly, run `python3 scripts/wechat_daily_extract.py doctor` to diagnose my Mac environment, install missing `weflow-cli` dependencies, pass `--self-test`, and pause whenever you need my WeChat passphrase or login action. Once ready, generate and summarize today's redacted WeChat digest (`*.safe.md`).
+
+</details>
 
 ---
 

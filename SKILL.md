@@ -20,6 +20,12 @@ An end-to-end Agent Skill that guides any AI assistant from **0 to 1** on macOS 
 
 ---
 
+## Remote Setup Note (If Read via GitHub URL)
+
+If the user shared only the GitHub repository URL without cloning it locally yet, clone it first into their local skills directory (for example `~/.agents/skills/macos-wechat-ai-sync` or `~/.codex/skills/macos-wechat-ai-sync`) before running Step 0, or keep `SKILL.md` and `scripts/wechat_daily_extract.py` together under a controlled directory (`chmod 700`).
+
+---
+
 ## Step 0: Diagnose Environment (`doctor`)
 
 Always start here—even on a completely blank Mac (uses only Apple system `python3` stdlib and leaks zero secrets):
