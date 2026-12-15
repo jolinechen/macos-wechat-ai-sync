@@ -1,7 +1,7 @@
 # macos-wechat-ai-sync
 
-> **让任何 AI Agent 安全、不遗漏、秒级读取你的 macOS 微信 4.x 当日聊天记录。**  
-> **Turn your macOS WeChat 4.x local chat history into a fast, zero-miss, redacted daily digest for any AI Agent.**
+> **让你的 AI 在 macOS 上每天自动、安全地读取全部微信聊天记录，直接整理成每日沟通摘要与待办线索。**  
+> **Read your daily macOS WeChat 4.x chat history safely with any AI Agent—turned into structured daily digests and action items in seconds.**
 
 [中文文档](#中文文档) | [English](#english)
 
@@ -9,14 +9,20 @@
 
 ## 中文文档
 
-`macos-wechat-ai-sync` 是一个基于开源 [`zhuobichen/weflow-cli`](https://github.com/zhuobichen/weflow-cli) 构建的 **Agent Skill + 单文件增量安全提取管线**，专为 Codex、Antigravity、Claude Code、WorkBuddy 等 AI 助手做微信日复盘与工作线索追踪而设计。
+### 它本质上帮你做什么？
 
-### 解决的 4 个核心痛点
+`macos-wechat-ai-sync` 是一个面向个人 Mac 用户的 **Agent Skill**，让你的 AI 助手（Codex、Antigravity、Claude Code、WorkBuddy 等）在本地**安全只读**你的微信 4.x 每日聊天记录，并自动完成两件事：
 
-1. **彻底不漏新好友与未命名群**：绕开原生 `weflow-cli sessions` 缓存截断问题，通过分片 `Name2Id` 直扫全部消息分片里的 `Msg_<md5>` 表，并融合 `contact`、`stranger` 与 `chatroom_member` 解析昵称/成员。
-2. **自动展开 `[聊天记录]` 合并转发**：自动解析并还原 `apptype=19` 合并转发消息内的逐条时间、发言人与内容，不再只剩空白标题。
-3. **1–3 秒增量同步 + 48 小时回看**：本地 SQLite 原子提交每条消息的 `content_hash` 修订版本与水位游标（48 小时重叠回看），漏同步、延迟消息或重跑都不重复、不丢失。
-4. **客户端构建门禁 + 前置规则脱敏**：读取 `/Applications/WeChat.app` 版本与构建号验证表结构；在写入供 AI 读取的 `*.safe.md` / `*.safe.json` 之前，自动脱敏验证码、口令密码、身份证/银行卡号、楼栋门牌及敏感 URL 参数。
+1. **核心能力：每天一键读取全部微信对话，生成可复盘的日摘要**
+   - 引导 AI 从 0 到 1 完成本机环境配置，之后每天只需 1–3 秒即可扫描当天全部分片对话（单聊、群聊、文件传输助手）。
+   - 自动按会话整理出**发了多少条、谁先发起、具体聊了什么**，并单独标出**「对方最后发消息给你、你还尚未回复的真人单聊」**，方便 AI 直接帮你写每日工作复盘、抽待办事项或同步到 Obsidian / 笔记系统。
+
+2. **关键加固：在底层 [`weflow-cli`](https://github.com/zhuobichen/weflow-cli) 之上补齐 4 项工程能力**
+   仅用原生 CLI 做日常全量复盘容易踩坑，本 Skill 的提取脚本（`wechat_daily_extract.py`）在核心读取之上额外加了四道护城河：
+   - **新好友 & 未命名群零遗漏**：不依赖原生 `sessions` 缓存列表，直接通过分片 `Name2Id` 全盘扫描并关联通讯录与陌生人表，当天刚加的新好友、临时拉起的未命名群都能抓全。
+   - **自动展开合并转发**：遇 `[聊天记录]` 合并转发消息时自动解码内部明细，不再只留一个空标题。
+   - **增量水位 + 幂等去重**：用本地 SQLite 维护 48 小时回看水位与内容哈希修订版，跨天延迟同步或重复运行均不重复、不漏抓。
+   - **前置脱敏 + 版本门禁**：在文本交给大模型前，先按规则替换验证码、口令密码、身份证/银行卡号、楼栋门牌及敏感 URL 参数；同时核验微信客户端版本与数据库表字段，防微信静默升级导致读错。
 
 ### 怎么用（两种接入方式）
 
@@ -90,14 +96,20 @@ macos-wechat-ai-sync/
 
 ## English
 
-`macos-wechat-ai-sync` is an **Agent Skill** built on top of [`zhuobichen/weflow-cli`](https://github.com/zhuobichen/weflow-cli). It lets AI assistants (Codex, Antigravity, Claude Code, WorkBuddy, etc.) safely read and summarize your daily macOS WeChat 4.x activity in seconds.
+### What It Does
 
-### What It Solves
+`macos-wechat-ai-sync` is an **Agent Skill** that enables AI assistants (Codex, Antigravity, Claude Code, WorkBuddy, etc.) to safely read your daily macOS WeChat 4.x messages locally in **read-only mode** and turn them into clean daily summaries:
 
-1. **Zero missed contacts or unnamed groups**: Bypasses `weflow-cli sessions` cache truncation by scanning every `Msg_<md5>` table across all message shards via `Name2Id`, plus `contact` / `stranger` / `chatroom_member` name resolution.
-2. **Automatic forwarded-chat expansion**: Expands `[聊天记录]` (`apptype=19`) merged forwards instead of leaving blank placeholders.
-3. **1–3s incremental sync with 48h overlap & atomic SQLite state**: Tracks per-message `content_hash` revisions and idempotent watermarks so delayed syncs or edits never duplicate or get lost.
-4. **Build-number gate & pre-LLM redaction**: Verifies `/Applications/WeChat.app` version/build before trusting table schemas, and masks passcodes, OTPs, ID/bank cards, residential room details, and secret URL parameters **before** writing `*.safe.md` / `*.safe.json` for AI consumption.
+1. **Core Capability — Automated Daily WeChat Reading & Review**
+   - Guides your AI Agent from 0 to 1 to set up local WeChat decryption on macOS, then reads an entire day's messages (direct chats, groups, and File Transfer) in **1–3 seconds**.
+   - Organizes conversations by message activity, clarifies what you initiated vs. replied to, and flags **unreplied direct chats**—ready for daily work reviews, follow-up task extraction, or Obsidian sync.
+
+2. **Reliability & Privacy Safeguards (Built on Top of [`zhuobichen/weflow-cli`](https://github.com/zhuobichen/weflow-cli))**
+   Using raw CLI session lists alone for daily reviews often drops new chats or exposes sensitive text. `scripts/wechat_daily_extract.py` adds four essential layers on top of core decryption:
+   - **Zero missed new contacts or unnamed groups**: Scans every `Msg_<md5>` shard table via `Name2Id` and resolves names across `contact`, `stranger`, and `chatroom_member`, avoiding `sessions` cache truncation.
+   - **Automatic forwarded-chat expansion**: Decodes nested `[聊天记录]` (`apptype=19`) merged forwards instead of leaving blank titles.
+   - **Incremental watermarks & idempotent deduplication**: Maintains 48-hour overlap watermarks and `content_hash` revisions in local SQLite so replays and delayed mobile syncs never duplicate or miss rows.
+   - **Pre-LLM redaction & client build gate**: Masks OTPs, passcodes, ID/bank cards, residential room numbers, and secret URL query params before producing `*.safe.md` / `*.safe.json`, while verifying `/Applications/WeChat.app` version/build and table columns.
 
 ### Quick Start
 
