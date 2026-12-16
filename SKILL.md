@@ -1,14 +1,14 @@
 ---
 name: macos-wechat-ai-sync
-version: "1.0.0"
-display_name: "macOS 微信增量安全同步（AI 日复盘 Skill）"
-display_name_en: "macOS WeChat Incremental Sync Skill"
-description: "Set up and run local, read-only, redacted daily WeChat 4.x extraction on macOS using weflow-cli + wechat_daily_extract.py. Use when setting up WeChat reading from scratch on a Mac, diagnosing weflow-cli dependencies, or pulling a complete daily WeChat summary without missing new contacts, unnamed groups, or forwarded chats."
+version: "1.1.0"
+display_name: "macOS 微信增量安全同步（AI 日复盘与全历史检索 Skill）"
+display_name_en: "macOS WeChat Incremental Sync & Search Skill"
+description: "Set up and run local, read-only, redacted daily WeChat 4.x extraction and full-history keyword search on macOS using weflow-cli + wechat_daily_extract.py. Use when setting up WeChat reading from scratch on a Mac, pulling a daily WeChat summary, or searching historical WeChat messages by keyword, chat, or date range."
 ---
 
 # macOS WeChat AI Sync (`macos-wechat-ai-sync`)
 
-An end-to-end Agent Skill that guides any AI assistant from **0 to 1** on macOS to install prerequisites, diagnose configuration, verify isolated synthetic tests, and run fast (1–3s) redacted daily WeChat extraction without missing new contacts, unnamed groups, or forwarded `[聊天记录]` messages.
+An end-to-end Agent Skill that guides any AI assistant from **0 to 1** on macOS to install prerequisites, diagnose configuration, verify isolated synthetic tests, run fast (~1s) redacted daily WeChat extraction, and search full chat history without missing new contacts, unnamed groups, or forwarded `[聊天记录]` messages.
 
 ---
 
@@ -75,13 +75,14 @@ weflow-cli sessions -n 5 --json
    ```bash
    python3 scripts/wechat_daily_extract.py --self-test
    ```
-   Expected output: `{"status": "self_test_passed", "checks": ["redaction", "first_ingest", "idempotent_replay", "revision_update", "atomic_rollback"]}`.
+   Expected output: `{"status": "self_test_passed", "checks": ["redaction", "first_ingest", "idempotent_replay", "revision_update", "search_and_escape", "atomic_rollback"]}`.
 
-2. Run first live sync:
+2. Run first live sync (optionally pass `--all` once to backfill full chat history for keyword search):
    - Check `wechat_app.build_status` from `doctor`. If `verified`, run with `--strict-build`:
      ```bash
-     python3 scripts/wechat_daily_extract.py sync --date "$(date +%F)" --strict-build
+     python3 scripts/wechat_daily_extract.py sync --all --strict-build
      ```
+     (Or replace `--all` with `--date "$(date +%F)"` if only recent days are needed.)
    - If `unverified` (new WeChat desktop build): run once **without** `--strict-build`, inspect a couple of conversations in `*.safe.md` to confirm timestamps, sender display names, self-detection (`**我**`), and redaction all look healthy, then add `(version, build)` to `VERIFIED_BUILDS` in `scripts/wechat_daily_extract.py` and re-run with `--strict-build`.
 
 3. Verify idempotent replay by running the same `sync` command again within seconds and confirming `counts.new == 0` and `counts.updated == 0`.
@@ -100,3 +101,17 @@ Then read **`~/.weflow-cli/daily_state/exports/YYYY-MM-DD.safe.md`** (or `.safe.
 - Group active conversations (`sent > 0`) by Work / Side Projects & Networking / Personal & Tools.
 - For each key conversation, capture: **who**, **message counts (`sent / total`)**, **what the user initiated**, and **what the user replied / confirmed**.
 - Highlight actionable items from `## 待核对单聊来信` (real-person direct chats where the last message awaits reply; service bots/@openim are already filtered out).
+
+---
+
+## Step 4: Full-History Keyword Search (`search`)
+
+`search` queries the local redacted `state.sqlite3` directly using pure stdlib Python (no SQLCipher key lookup needed at query time):
+
+```bash
+python3 scripts/wechat_daily_extract.py search "关键词" --limit 20
+python3 scripts/wechat_daily_extract.py search "报价 算力" --chat "群名或联系人" --since 2026-06-01 --context 2 --md
+```
+
+- Always inspect `coverage.full_history_synced` (and `coverage.earliest_time`) in the search output or `doctor`: if `full_history_synced` is `false` and the user asks about older months, run `sync --all --strict-build` first to backfill historical shards.
+- Supported flags: `--chat`, `--sender`, `--since`, `--until`, `--self-only`, `--exact`, `--regex`, `--asc`, `--limit`, `--context N`, `--md`.

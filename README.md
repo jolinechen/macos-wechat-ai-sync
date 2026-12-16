@@ -1,51 +1,63 @@
 # macos-wechat-ai-sync
 
-> **让你的 AI 在 macOS 上每天自动、安全地读取全部微信聊天记录，直接整理成每日沟通摘要与待办线索。**  
-> **Read your daily macOS WeChat 4.x chat history safely with any AI Agent—turned into structured daily digests and action items in seconds.**
+**Read-only, redacted daily sync & full-history keyword search for macOS WeChat 4.x — built for AI assistants.**  
+面向 AI 助手的 macOS 微信 4.x **只读脱敏日同步 + 全历史关键词检索**工具与 Agent Skill。
 
 [中文文档](#中文文档) | [English](#english)
 
 ---
 
+<a id="中文文档"></a>
+
 ## 中文文档
 
-### 它本质上帮你做什么？
+### 核心功能
 
-`macos-wechat-ai-sync` 是一个面向个人 Mac 用户的 **Agent Skill**，让你的 AI 助手（Codex、Antigravity、Claude Code、WorkBuddy 等）在本地**安全只读**你的微信 4.x 每日聊天记录，并自动完成两件事：
+让 Claude Code、Codex、Antigravity、WorkBuddy 等本地 AI 助手，在不碰微信原始进程、不向大模型暴露隐私明文的前提下，拥有稳定读取你本地微信记录的三大能力：
 
-1. **核心能力：每天一键读取全部微信对话，生成可复盘的日摘要**
-   - 引导 AI 从 0 到 1 完成本机环境配置，之后每天只需 1–3 秒即可扫描当天全部分片对话（单聊、群聊、文件传输助手）。
-   - 自动按会话整理出**发了多少条、谁先发起、具体聊了什么**，并单独标出**「对方最后发消息给你、你还尚未回复的真人单聊」**，方便 AI 直接帮你写每日工作复盘、抽待办事项或同步到 Obsidian / 笔记系统。
+1. **每日微信拉取与日摘要生成（`sync` / `digest`）**
+   - 自动导出 `YYYY-MM-DD.safe.md`（按本人发言次数排序的会话清单 + `待核对单聊来信`）与 `.safe.json`，可直接接入每日复盘和待办梳理。
+2. **全历史关键词与上下文检索（`sync --all` / `search`）**
+   - 支持一次性把本机全量历史消息脱敏建库，后续用 `search` 按关键词、会话名、发送人、起止日期和前后上下文毫秒级检索，再也不用从长聊天里手动翻记录。
+3. **从 0 到 1 环境体检与合规引导（`doctor` / `--self-test`）**
+   - 自带纯标准库环境检查器与合成测试，把 macOS 微信 4.x 所需的 `Node.js`、`weflow-cli`、Python 虚拟环境和 64 位解密口令一步步拆清楚，缺哪步提示哪步。
 
-2. **关键加固：在底层 [`weflow-cli`](https://github.com/zhuobichen/weflow-cli) 之上补齐 4 项工程能力**
-   仅用原生 CLI 做日常全量复盘容易踩坑，本 Skill 的提取脚本（`wechat_daily_extract.py`）在核心读取之上额外加了四道护城河：
-   - **新好友 & 未命名群零遗漏**：不依赖原生 `sessions` 缓存列表，直接通过分片 `Name2Id` 全盘扫描并关联通讯录与陌生人表，当天刚加的新好友、临时拉起的未命名群都能抓全。
-   - **自动展开合并转发**：遇 `[聊天记录]` 合并转发消息时自动解码内部明细，不再只留一个空标题。
-   - **增量水位 + 幂等去重**：用本地 SQLite 维护 48 小时回看水位与内容哈希修订版，跨天延迟同步或重复运行均不重复、不漏抓。
-   - **前置脱敏 + 版本门禁**：在文本交给大模型前，先按规则替换验证码、口令密码、身份证/银行卡号、楼栋门牌及敏感 URL 参数；同时核验微信客户端版本与数据库表字段，防微信静默升级导致读错。
+### 核心亮点
+
+- **一次全量回填，日常维持 1 秒级真增量**：日常 `sync` 只回看最近 48 小时窗口并与本地 SQLite 比对 `content_hash`，不重复全盘解密（本机实测：全库 32.8 万+条历史回填一次约 7.9 秒，日常增量同步约 1.0 秒，全历史关键词检索约 0.12 秒，且直接运行在系统 `sqlite3` 上无需再次解密）。
+- **新加好友与未命名新群零遗漏**：跳过易漏新会话的 `sessions` 缓存表，直接从每个分片库的 `Name2Id` 全表扫描，并联合 `contact`、`stranger`、`chat_room` 还原好友备注、陌生人昵称和群名。
+- **合并转发记录自动展开**：自动解析微信 `apptype=19` 的合并转发 XML（`<recorditem>/<dataitem>`），展开多条内嵌对话而不是只留下一句 `[聊天记录]`。
+- **前置规则脱敏与隔离存储**：验证码、门锁/登录口令、身份证号、银行卡号、手机号中间四位、具体楼栋门牌及敏感 URL 参数，在写入本地状态库前统一替换为 `[已脱敏:...]` 占位符；所有产物隔离存放在 `0700` 权限目录 `~/.weflow-cli/daily_state/`。
+- **构建门禁与合成回归校验**：读取 `WeChat.app` 版本与构建号并校验核心消息表字段，防止微信自动升级后静默漏采或字段错位。
+
+### 典型应用场景
+
+- **每日工作与生活复盘**：晚上用 AI 一键生成当天微信脱敏摘要，自动梳理“今天我主动推动了什么、群里同步了什么、有哪些单聊最后停在对方话上待回复”。
+- **跨月/跨年项目线索与承诺回溯**：遇到要核对历史报价、客户反馈或某个人的原话时，直接让 AI 调 `search "关键词" --chat 群名 --context 2`，秒级定位当时上下文。
+- **多微信账号轻量化整合**：暂时只有主号配置了解密口令时，用小号把需要汇总的群聊「合并转发」给主号，工具会自动展开并纳入当天复盘。
+- **接入个人知识库 / 自动化工作流**：用稳定输出的 `.safe.md` 和 `.safe.json` 对接 Obsidian 日记、飞书日程或本地脚本，不用手工复制粘贴聊天记录。
 
 ### 怎么用（两种接入方式）
 
-#### 方式一：自己装好 Skill（适合会用终端或已有 Skills 目录的用户）
+#### 方式一：给自己的 AI 助手安装为 Skill（推荐）
+
+将本仓库克隆到你的本地 Skill 目录，之后直接和 AI 说“帮我配置微信记录读取 / 复盘今天微信 / 查下微信里聊过 XX 的记录”：
 
 ```bash
-# 克隆到本地任意 Agent Skills 目录（如 ~/.agents/skills、~/.codex/skills、~/.claude/skills、~/.workbuddy/skills）
 git clone https://github.com/jolinechen/macos-wechat-ai-sync.git ~/.agents/skills/macos-wechat-ai-sync
+# 如果是 Codex / WorkBuddy 等其他客户端，可按对应目录软链接一份，例如：
+# ln -s ~/.agents/skills/macos-wechat-ai-sync ~/.codex/skills/macos-wechat-ai-sync
 ```
 
-装好后直接对你的 AI 说：
+#### 方式二：直接把 GitHub 链接发给任意 AI Agent
 
-> 帮我运行 `macos-wechat-ai-sync`：先执行 `python3 scripts/wechat_daily_extract.py doctor` 诊断本机环境，缺依赖就按 `SKILL.md` 帮我装齐并通过 `--self-test`，完成后帮我提取并总结今天的微信脱敏日摘要（`*.safe.md`）。
+如果暂时不想手动安装，直接把仓库地址和下面这段话发给你的 Agent：
 
-#### 方式二：零代码门槛，把链接连同下面这段话直接发给你的 AI
-
-无需手动建目录或敲命令，打开你的 AI Agent，**复制下面整段发给它即可**：
-
-> 帮我查看并配置 `https://github.com/jolinechen/macos-wechat-ai-sync` 这个 Skill：  
-> 1. 先拉取或克隆仓库并读取里面的 `SKILL.md`，严格遵守安全红线（只读、不泄露口令、只看脱敏视图）；  
+> 请读取 `https://github.com/jolinechen/macos-wechat-ai-sync` 的 `SKILL.md` 和 `scripts/wechat_daily_extract.py`：  
+> 1. 不要改动微信原文件，也不要自己替我操作 macOS SIP；  
 > 2. 运行 `python3 scripts/wechat_daily_extract.py doctor` 诊断我的 Mac 环境，按提示帮我补全 `weflow-cli` 依赖并通过 `--self-test` 验收；  
 > 3. 到需要我输入微信解密口令或操作微信的那一步停下来提示我；  
-> 4. 配置完成后帮我拉取并总结今天的微信脱敏日摘要。
+> 4. 配置完成后帮我初始化微信历史索引并拉取今天的脱敏日摘要。
 
 ### 上手前必读（macOS SIP 与口令说明）
 
@@ -54,37 +66,44 @@ git clone https://github.com/jolinechen/macos-wechat-ai-sync.git ~/.agents/skill
 - **依赖安装与每日同步全程自动化（约 2–3 分钟）**，前提是你的 Mac 已装好 Node.js 和微信桌面端 4.x。
 - **唯一需要用户本人操作一次的步骤（获取 64 位口令）**：macOS 微信 4.x 使用 SQLCipher 4 加密本地库，并开启了 Hardened Runtime 内存保护。在全新 Mac 上通过 `weflow-cli capture-passphrase` 首次抓取口令时，需要**用户本人**在恢复模式临时执行一次 `csrutil disable`，抓到口令后立刻执行 `csrutil enable` 恢复系统安全保护。
   - 如果你此前已经在其他工具或设备上获取过该账号的 64 位 hex 口令（如存放在 `~/.wcdb-key-tool/wechat-passphrase.json` 或 `$WEFLOW_PASSPHRASE`），则**无需开关 SIP**，约 10 秒即可完成初始化。
-  - **多微信切换提示**：每个微信账号各自独立加密。若暂时只有主号口令、需要读取小号中的某个群消息，直接用小号将聊天记录「合并转发」给主号，本管线会自动展开全部内容。
+  - **多微信提示**：每个微信账号各自独立加密。仅主号已配置口令时，小号聊天可直接通过「合并转发」发给主号展开。
 
 ### 常用命令与本地产出
 
 ```bash
-# 0. 纯标准库环境体检（不依赖任何第三方包，不泄露密钥）
+# 0. 纯标准库环境体检（含本地索引时间范围统计，不泄露密钥）
 python3 scripts/wechat_daily_extract.py doctor
 
 # 1. 运行隔离合成回归测试（不触碰真实微信数据库）
 python3 scripts/wechat_daily_extract.py --self-test
 
-# 2. 提取并生成今日脱敏日摘要（缺依赖时自动切换至 ~/.weflow-cli/venv 执行）
+# 2. 【首次推荐】一次性同步全量历史消息到本地脱敏索引（约数秒，解除 7 天窗口限制）
+python3 scripts/wechat_daily_extract.py sync --all --strict-build
+
+# 3. 日常增量同步并导出今日脱敏摘要（自动回看 48 小时，约 1 秒）
 python3 scripts/wechat_daily_extract.py sync --date "$(date +%F)" --strict-build
 
-# 3. 补采指定日期区间（单次最多 7 天）
+# 4. 补采指定日期区间
 python3 scripts/wechat_daily_extract.py sync --since 2026-12-10 --until 2026-12-15 --strict-build
+
+# 5. 全历史关键词检索（纯标准库只读检索 state.sqlite3，支持会话、发送人、日期与上下文）
+python3 scripts/wechat_daily_extract.py search "关键词" --limit 20
+python3 scripts/wechat_daily_extract.py search "报价 项目A" --chat "客户群" --since 2026-09-01 --context 2 --md
 ```
 
 所有运行状态与脱敏产物均存放在受限目录 `~/.weflow-cli/daily_state/`（权限 `0700`）：
 - `exports/YYYY-MM-DD.safe.md`：按本人发言降序分组的脱敏日摘要（自动过滤服务号，突出单聊未回线索）
 - `exports/YYYY-MM-DD.safe.json`：结构化安全 JSON，方便下游工作流调用
-- `state.sqlite3` & `runs/<run_id>/receipt.json`：增量水位、修订版本号与审计回执
+- `state.sqlite3` & `runs/<run_id>/receipt.json`：增量水位、全历史脱敏索引、修订版本号与审计回执
 
 ### 仓库结构与致谢
 
 ```text
 macos-wechat-ai-sync/
-├── SKILL.md                          # Agent Skill 标准入口（触发说明、安全红线、0-to-1 执行步骤）
+├── SKILL.md                          # Agent Skill 标准入口（触发说明、安全红线、0-to-1 与检索协议）
 ├── README.md                         # 中英双语说明文档
 ├── scripts/
-│   └── wechat_daily_extract.py       # 单文件：环境体检 + 合成自检 + 全分片脱敏增量提取
+│   └── wechat_daily_extract.py       # 单文件：体检 + 合成自检 + 脱敏增量/全量提取 + 历史检索
 ├── .gitignore                        # 拦截本地数据库、口令与 daily_state 缓存
 └── LICENSE                           # MIT 开源协议
 ```
@@ -94,82 +113,101 @@ macos-wechat-ai-sync/
 
 ---
 
+<a id="english"></a>
+
 ## English
 
-### What It Does
+### Core Capabilities
 
-`macos-wechat-ai-sync` is an **Agent Skill** that enables AI assistants (Codex, Antigravity, Claude Code, WorkBuddy, etc.) to safely read your daily macOS WeChat 4.x messages locally in **read-only mode** and turn them into clean daily summaries:
+Give local AI coding assistants (Claude Code, Codex, Antigravity, WorkBuddy, etc.) reliable, read-only access to your macOS WeChat 4.x chats—without ever exposing raw secrets or touching WeChat binaries:
 
-1. **Core Capability — Automated Daily WeChat Reading & Review**
-   - Guides your AI Agent from 0 to 1 to set up local WeChat decryption on macOS, then reads an entire day's messages (direct chats, groups, and File Transfer) in **1–3 seconds**.
-   - Organizes conversations by message activity, clarifies what you initiated vs. replied to, and flags **unreplied direct chats**—ready for daily work reviews, follow-up task extraction, or Obsidian sync.
+1. **Daily Redacted Sync & Digest (`sync` / `digest`)**
+   - Exports `YYYY-MM-DD.safe.md` (conversations ordered by your participation + unreplied direct messages) and `.safe.json` for daily reviews and action-item tracking.
+2. **Full-History Keyword & Context Search (`sync --all` / `search`)**
+   - One-time full-history backfill into the redacted local index, followed by fast `search` across keywords, conversation/group names, senders, date ranges, and surrounding context lines.
+3. **Zero-to-One Environment Diagnostics (`doctor` / `--self-test`)**
+   - Stdlib-only diagnostics that check `Node.js`, `weflow-cli`, Python venv packages, and WeChat passphrase readiness, telling you (or your agent) the exact next command to run.
 
-2. **Reliability & Privacy Safeguards (Built on Top of [`zhuobichen/weflow-cli`](https://github.com/zhuobichen/weflow-cli))**
-   Using raw CLI session lists alone for daily reviews often drops new chats or exposes sensitive text. `scripts/wechat_daily_extract.py` adds four essential layers on top of core decryption:
-   - **Zero missed new contacts or unnamed groups**: Scans every `Msg_<md5>` shard table via `Name2Id` and resolves names across `contact`, `stranger`, and `chatroom_member`, avoiding `sessions` cache truncation.
-   - **Automatic forwarded-chat expansion**: Decodes nested `[聊天记录]` (`apptype=19`) merged forwards instead of leaving blank titles.
-   - **Incremental watermarks & idempotent deduplication**: Maintains 48-hour overlap watermarks and `content_hash` revisions in local SQLite so replays and delayed mobile syncs never duplicate or miss rows.
-   - **Pre-LLM redaction & client build gate**: Masks OTPs, passcodes, ID/bank cards, residential room numbers, and secret URL query params before producing `*.safe.md` / `*.safe.json`, while verifying `/Applications/WeChat.app` version/build and table columns.
+### Key Highlights
 
-### Quick Start
+- **One-time backfill, ~1s daily incremental sync**: Routine `sync` scans only a 48-hour overlap window against the SQLite watermark and `content_hash` revisions instead of re-decrypting all history every run (observed on an Apple Silicon Mac: ~7.9s once to backfill 328k+ historical messages, ~1.0s for daily incremental sync, and ~0.12s for keyword search using stdlib `sqlite3`).
+- **Zero missed new friends or unnamed groups**: Bypasses WeChat's incomplete `sessions` cache and scans every `Name2Id` / `Msg_*` shard directly, joining `contact`, `stranger`, and `chat_room` tables for complete display names.
+- **Merged-forward chat expansion**: Automatically decompresses and expands `apptype=19` forwarded XML (`<recorditem>/<dataitem>`) instead of leaving `[聊天记录]` placeholders.
+- **Pre-storage rule redaction & isolation**: OTPs, lock/login passwords, national IDs, bank cards, middle digits of phone numbers, apartment numbers, and URL secret tokens are masked before touching disk; all artifacts live in `0700` `~/.weflow-cli/daily_state/`.
+- **Build-gate verification & isolated self-test**: Validates `WeChat.app` version/build numbers and required shard columns before writing, plus an isolated synthetic regression suite (`--self-test`).
 
-#### Option A — Install as an Agent Skill
+### Common Use Cases
+
+- **Daily work & personal wrap-up**: Summarize everything you initiated, confirmed in group chats, and still owe a reply on—with bots and official accounts filtered out.
+- **Cross-quarter lookup for commitments & contacts**: Run `search "quote clientA" --since 2026-06-01 --context 2` to pinpoint past agreements and context in milliseconds.
+- **Lightweight multi-account aggregation**: When a secondary WeChat account does not have its passphrase captured yet, merge-forward target threads to your main account and let the parser expand them cleanly.
+- **Feed personal AI knowledge bases**: Consume `.safe.md` / `.safe.json` in Obsidian, scheduling bots, or daily-review workflows without manual copy-paste.
+
+### Quick Start (Two Ways)
+
+#### Option 1: Install as a Local Agent Skill (Recommended)
+
+Clone this repository into your agent skills directory, then ask your AI assistant to set up WeChat sync, summarize today, or search past chats:
 
 ```bash
-# Clone into your local skills directory (examples: ~/.agents/skills, ~/.codex/skills, ~/.claude/skills, ~/.workbuddy/skills)
 git clone https://github.com/jolinechen/macos-wechat-ai-sync.git ~/.agents/skills/macos-wechat-ai-sync
+# Optionally symlink into other agent skill folders (e.g., Codex / WorkBuddy):
+# ln -s ~/.agents/skills/macos-wechat-ai-sync ~/.codex/skills/macos-wechat-ai-sync
 ```
 
-Then tell your AI Agent:
+#### Option 2: Paste the GitHub URL to Any AI Agent
 
-> Run `macos-wechat-ai-sync`: execute `python3 scripts/wechat_daily_extract.py doctor` first, help me install any missing prerequisites per `SKILL.md`, pass `--self-test`, and summarize today's redacted WeChat digest (`*.safe.md`).
+Send your assistant the repo URL along with this prompt:
 
-#### Option B — Zero-Install Prompt (For Non-Technical Users)
-
-Paste this entire prompt into Codex / Claude Code / Antigravity / WorkBuddy:
-
-> Please inspect and set up `https://github.com/jolinechen/macos-wechat-ai-sync`:
-> 1. Fetch or clone the repo and read `SKILL.md`, strictly following all safety boundaries (read-only, never leak credentials, consume redacted views only);
-> 2. Run `python3 scripts/wechat_daily_extract.py doctor` to diagnose my Mac environment, install missing `weflow-cli` dependencies, and verify `--self-test`;
-> 3. Pause and ask me whenever my WeChat passphrase or login action is required;
-> 4. Once ready, extract and summarize today's redacted WeChat daily digest (`*.safe.md`).
+> Read `SKILL.md` and `scripts/wechat_daily_extract.py` from `https://github.com/jolinechen/macos-wechat-ai-sync`:  
+> 1. Never modify WeChat's files or alter macOS SIP yourself.  
+> 2. Run `python3 scripts/wechat_daily_extract.py doctor`, help me install any missing `weflow-cli` prerequisites, and pass `--self-test`.  
+> 3. Pause and ask me when my WeChat passphrase or WeChat action is required.  
+> 4. Once configured, backfill my local redacted index (`sync --all`) and generate today's redacted digest.
 
 ### Important Note Before You Start (macOS SIP & Passphrase)
 
 - **Dependency setup & daily sync are automated (~2–3 minutes)** once Node.js and WeChat 4.x desktop are installed.
 - **One-time macOS key prerequisite**: WeChat 4.x encrypts local SQLite databases with SQLCipher 4 and protects process memory via Hardened Runtime. Extracting your 64-char hex passphrase on a brand-new Mac via `weflow-cli capture-passphrase` requires **the user** to temporarily run `csrutil disable` in Recovery Mode during capture and immediately restore `csrutil enable` afterward.
   - If you already extracted your 64-char passphrase earlier (stored in `~/.wcdb-key-tool/wechat-passphrase.json` or `$WEFLOW_PASSPHRASE`), no SIP toggle is needed—setup completes in ~10 seconds.
-  - **Multi-account tip**: Each WeChat account has its own passphrase. To read chats from a secondary account without its passphrase, simply merge-forward (`合并转发`) those messages to your main account and this pipeline will expand them cleanly.
+  - **Multi-account tip**: Each WeChat account has its own passphrase. To inspect threads from a secondary account without its passphrase, merge-forward (`合并转发`) those messages to your main account.
 
 ### Main Commands & Outputs
 
 ```bash
-# 0. Diagnose environment from scratch (pure Python stdlib, leaks zero secrets)
+# 0. Diagnose environment & local index coverage (pure stdlib, leaks zero secrets)
 python3 scripts/wechat_daily_extract.py doctor
 
 # 1. Run isolated synthetic regression tests (no live WeChat DB touched)
 python3 scripts/wechat_daily_extract.py --self-test
 
-# 2. Sync & export today's redacted digest (auto-switches into ~/.weflow-cli/venv)
+# 2. [Recommended once] Backfill full chat history into local redacted index
+python3 scripts/wechat_daily_extract.py sync --all --strict-build
+
+# 3. Daily incremental sync & digest (48h overlap window, ~1s)
 python3 scripts/wechat_daily_extract.py sync --date "$(date +%F)" --strict-build
 
-# 3. Backfill a specific date window (max 7 days per call)
+# 4. Backfill a specific date window
 python3 scripts/wechat_daily_extract.py sync --since 2026-12-10 --until 2026-12-15 --strict-build
+
+# 5. Fast full-history keyword search (pure stdlib SQLite query on redacted index)
+python3 scripts/wechat_daily_extract.py search "keyword" --limit 20
+python3 scripts/wechat_daily_extract.py search "quote projectA" --chat "Client Group" --since 2026-09-01 --context 2 --md
 ```
 
 Outputs are stored locally under `~/.weflow-cli/daily_state/` (`0700` permissions):
 - `exports/YYYY-MM-DD.safe.md` — Markdown digest grouped by conversation + unreplied direct messages
 - `exports/YYYY-MM-DD.safe.json` — Structured JSON for downstream workflows
-- `state.sqlite3` & `runs/<run_id>/receipt.json` — Incremental watermarks, message revisions, and run receipts
+- `state.sqlite3` & `runs/<run_id>/receipt.json` — Incremental watermarks, redacted full-history index, message revisions, and run receipts
 
 ### Repository Structure & Credits
 
 ```text
 macos-wechat-ai-sync/
-├── SKILL.md                          # Agent Skill entrypoint (triggers, safety rules, 0-to-1 workflow)
+├── SKILL.md                          # Agent Skill entrypoint (triggers, safety rules, 0-to-1 & search protocol)
 ├── README.md                         # Bilingual documentation (中文 + English)
 ├── scripts/
-│   └── wechat_daily_extract.py       # Single-file stdlib doctor + self-test + incremental extractor
+│   └── wechat_daily_extract.py       # Single-file doctor + self-test + sync/backfill + history search
 ├── .gitignore                        # Guards against committing local DBs, keys, or daily_state
 └── LICENSE                           # MIT
 ```

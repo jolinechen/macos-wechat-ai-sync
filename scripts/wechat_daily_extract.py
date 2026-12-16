@@ -10,13 +10,17 @@
   5. 合并转发展开（apptype=19）：自动解压并提取 [聊天记录] 内嵌 <dataitem> 对话。
   6. 前置规则脱敏与隔离存储：验证码、门锁/登录口令、证件/银行卡号、楼栋门牌及敏感 URL 参数
      在落盘前统一脱敏，所有状态与安全视图保存在 ~/.weflow-cli/daily_state/（0700 权限）。
+  7. 全历史补全与关键词检索（sync --all / search）：支持一次性回填全部历史聊天至本地脱敏索引，
+     日常仍保持 1-3 秒真增量，并支持纯标准库毫秒级关键词、会话、日期及上下文检索。
 
 用法示例：
   wechat_daily_extract.py doctor
   wechat_daily_extract.py --self-test
   wechat_daily_extract.py sync --date 2026-12-15
   wechat_daily_extract.py sync --since 2026-12-14 --until 2026-12-15 --strict-build
+  wechat_daily_extract.py sync --all --strict-build
   wechat_daily_extract.py digest --date 2026-12-15
+  wechat_daily_extract.py search "关键词" --limit 20
 """
 
 from __future__ import annotations
@@ -220,6 +224,7 @@ def ensure_state_db(db_path: Path) -> sqlite3.Connection:
             PRIMARY KEY (conversation_id, msg_uid)
         );
         CREATE INDEX IF NOT EXISTS idx_messages_time ON messages(create_time);
+        CREATE INDEX IF NOT EXISTS idx_messages_conv_time ON messages(conversation_id, create_time);
         CREATE TABLE IF NOT EXISTS runs (
             run_id TEXT PRIMARY KEY,
             since_ts INTEGER NOT NULL,
@@ -259,6 +264,7 @@ def apply_records_tx(
     build_info: Dict[str, str],
     receipt_path: str,
     advance_watermark: bool = True,
+    mark_full_history: bool = False,
 ) -> Dict[str, int]:
     """Atomically deduplicate, version, and persist extracted safe messages + watermark."""
     now_ts = int(dt.datetime.now(TZ).timestamp())
@@ -316,6 +322,8 @@ def apply_records_tx(
             prev_wm = get_watermark(conn)
             if until_ts > prev_wm:
                 set_meta(conn, "watermark_ts", str(until_ts))
+        if mark_full_history:
+            set_meta(conn, "full_history_synced_at", str(until_ts))
         set_meta(conn, "last_run_id", run_id)
         conn.execute(
             """
@@ -644,8 +652,218 @@ def write_digest_files(digest: Dict[str, Any], out_base: Path) -> Tuple[Path, Pa
     return json_path, md_path
 
 
+def _escape_like(term: str) -> str:
+    return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _parse_ts_bound(value: str, end_of_day: bool = False) -> int:
+    val = value.strip()
+    if val.isdigit():
+        return int(val)
+    d = dt.date.fromisoformat(val)
+    if end_of_day:
+        return int(dt.datetime(d.year, d.month, d.day, 23, 59, 59, tzinfo=TZ).timestamp())
+    return int(dt.datetime(d.year, d.month, d.day, 0, 0, 0, tzinfo=TZ).timestamp())
+
+
+def get_index_coverage(conn: sqlite3.Connection) -> Dict[str, Any]:
+    total, min_ts, max_ts = conn.execute(
+        "SELECT COUNT(*), MIN(create_time), MAX(create_time) FROM messages"
+    ).fetchone()
+    wm = get_watermark(conn)
+    full_row = conn.execute("SELECT value FROM meta WHERE key = 'full_history_synced_at'").fetchone()
+    full_ts = int(full_row[0]) if (full_row and str(full_row[0]).isdigit()) else 0
+    return {
+        "total_indexed_messages": int(total or 0),
+        "earliest_ts": int(min_ts) if min_ts is not None else 0,
+        "earliest_time": dt.datetime.fromtimestamp(int(min_ts), TZ).isoformat() if min_ts is not None else "",
+        "latest_ts": int(max_ts) if max_ts is not None else 0,
+        "latest_time": dt.datetime.fromtimestamp(int(max_ts), TZ).isoformat() if max_ts is not None else "",
+        "watermark_time": dt.datetime.fromtimestamp(wm, TZ).isoformat() if wm else "",
+        "full_history_synced": bool(full_ts),
+        "full_history_synced_at": dt.datetime.fromtimestamp(full_ts, TZ).isoformat() if full_ts else "",
+    }
+
+
+def search_messages(
+    conn: sqlite3.Connection,
+    keyword: str = "",
+    *,
+    chat: str = "",
+    sender: str = "",
+    since: str = "",
+    until: str = "",
+    self_only: bool = False,
+    exact: bool = False,
+    regex: bool = False,
+    asc: bool = False,
+    limit: int = 30,
+    context: int = 0,
+) -> Dict[str, Any]:
+    """Search redacted stored messages by keyword, chat, sender, and date range."""
+    kw = keyword.strip()
+    if not kw and not chat.strip() and not sender.strip() and not since.strip():
+        raise ValueError("请至少提供关键词、--chat、--sender 或 --since 之一")
+
+    clauses: List[str] = []
+    params: List[Any] = []
+
+    if kw:
+        if regex:
+            compiled = re.compile(kw, re.IGNORECASE)
+            conn.create_function("PY_REGEXP", 1, lambda txt: 1 if compiled.search(txt or "") else 0)
+            clauses.append("PY_REGEXP(safe_text) = 1")
+        elif exact:
+            clauses.append("safe_text LIKE ? ESCAPE '\\'")
+            params.append(f"%{_escape_like(kw)}%")
+        else:
+            for term in kw.split():
+                clauses.append("safe_text LIKE ? ESCAPE '\\'")
+                params.append(f"%{_escape_like(term)}%")
+
+    if chat.strip():
+        pat = f"%{_escape_like(chat.strip())}%"
+        clauses.append("(conversation_display LIKE ? ESCAPE '\\' OR conversation_id LIKE ? ESCAPE '\\')")
+        params.extend([pat, pat])
+
+    if sender.strip():
+        pat = f"%{_escape_like(sender.strip())}%"
+        clauses.append("(sender_display LIKE ? ESCAPE '\\' OR sender_id LIKE ? ESCAPE '\\')")
+        params.extend([pat, pat])
+
+    if since.strip():
+        clauses.append("create_time >= ?")
+        params.append(_parse_ts_bound(since, end_of_day=False))
+
+    if until.strip():
+        clauses.append("create_time <= ?")
+        params.append(_parse_ts_bound(until, end_of_day=True))
+
+    if self_only:
+        clauses.append("is_send = 1")
+
+    where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+    total_matches = int(
+        conn.execute(f"SELECT COUNT(*) FROM messages {where_sql}", tuple(params)).fetchone()[0]
+    )
+
+    order_sql = "ASC" if asc else "DESC"
+    safe_limit = max(1, min(int(limit), 500))
+    rows = conn.execute(
+        f"""
+        SELECT conversation_id, conversation_display, is_group, msg_uid, create_time,
+               is_send, sender_id, sender_display, local_type, safe_text
+        FROM messages
+        {where_sql}
+        ORDER BY create_time {order_sql}, msg_uid {order_sql}
+        LIMIT ?
+        """,
+        (*params, safe_limit),
+    ).fetchall()
+
+    ctx_n = max(0, min(int(context), 10))
+    matches: List[Dict[str, Any]] = []
+    for cid, cdisp, is_grp, uid, ct, is_send, sid, sdisp, lt, stext in rows:
+        item: Dict[str, Any] = {
+            "time": dt.datetime.fromtimestamp(ct, TZ).strftime("%Y-%m-%d %H:%M:%S"),
+            "ts": ct,
+            "conversation_id": cid,
+            "conversation_display": cdisp,
+            "is_group": bool(is_grp),
+            "msg_uid": uid,
+            "is_send": bool(is_send),
+            "sender": sdisp,
+            "local_type": lt,
+            "text": stext,
+        }
+        if ctx_n > 0:
+            before = conn.execute(
+                """
+                SELECT create_time, sender_display, is_send, safe_text
+                FROM messages
+                WHERE conversation_id = ? AND (create_time < ? OR (create_time = ? AND msg_uid < ?))
+                ORDER BY create_time DESC, msg_uid DESC
+                LIMIT ?
+                """,
+                (cid, ct, ct, uid, ctx_n),
+            ).fetchall()
+            after = conn.execute(
+                """
+                SELECT create_time, sender_display, is_send, safe_text
+                FROM messages
+                WHERE conversation_id = ? AND (create_time > ? OR (create_time = ? AND msg_uid > ?))
+                ORDER BY create_time ASC, msg_uid ASC
+                LIMIT ?
+                """,
+                (cid, ct, ct, uid, ctx_n),
+            ).fetchall()
+            item["context_before"] = [
+                {
+                    "time": dt.datetime.fromtimestamp(bct, TZ).strftime("%Y-%m-%d %H:%M:%S"),
+                    "sender": bs,
+                    "is_send": bool(bsend),
+                    "text": bt,
+                }
+                for bct, bs, bsend, bt in reversed(before)
+            ]
+            item["context_after"] = [
+                {
+                    "time": dt.datetime.fromtimestamp(act, TZ).strftime("%Y-%m-%d %H:%M:%S"),
+                    "sender": asd,
+                    "is_send": bool(asend),
+                    "text": at,
+                }
+                for act, asd, asend, at in after
+            ]
+        matches.append(item)
+
+    coverage = get_index_coverage(conn)
+    return {
+        "status": "search_ok",
+        "query": {
+            "keyword": kw,
+            "chat": chat.strip(),
+            "sender": sender.strip(),
+            "since": since.strip(),
+            "until": until.strip(),
+            "self_only": self_only,
+            "exact": exact,
+            "regex": regex,
+            "limit": safe_limit,
+            "context": ctx_n,
+        },
+        "coverage": coverage,
+        "total_matches": total_matches,
+        "returned": len(matches),
+        "matches": matches,
+    }
+
+
+def format_search_markdown(res: Dict[str, Any]) -> str:
+    cov = res["coverage"]
+    q = res["query"]
+    lines = [
+        f"# 微信脱敏历史检索：`{q['keyword'] or q['chat'] or q['sender'] or q['since']}`",
+        "",
+        f"- 索引覆盖范围：`{cov['earliest_time'][:10] or '空'}` ~ `{cov['latest_time'][:10] or '空'}`"
+        f"（共 **{cov['total_indexed_messages']}** 条，全历史补全：{'已执行' if cov['full_history_synced'] else '未执行，可运行 sync --all'}）",
+        f"- 命中总数：**{res['total_matches']}** 条（本次展示 **{res['returned']}** 条）",
+        "",
+    ]
+    for m in res["matches"]:
+        kind = "群" if m["is_group"] else "私"
+        lines.append(f"### [{kind}] {m['conversation_display']} · `{m['time']}`")
+        for b in m.get("context_before", []):
+            lines.append(f"  - `[前文 {b['time'][11:]}]` **{b['sender']}**：{b['text'].replace(chr(10), ' ')}")
+        lines.append(f"- **命中 `{m['sender']}`**：{m['text'].replace(chr(10), ' ')}")
+        for a in m.get("context_after", []):
+            lines.append(f"  - `[下文 {a['time'][11:]}]` **{a['sender']}**：{a['text'].replace(chr(10), ' ')}")
+        lines.append("")
+    return "\n".join(lines)
+
+
 def run_self_test() -> None:
-    """Isolated synthetic test: redaction, 48h overlap, dedup, revision, atomic rollback."""
+    """Isolated synthetic test: redaction, 48h overlap, dedup, revision, atomic rollback, search."""
     s1, n1 = redact_text("验证码 839201，门锁密码：8849#，手机13800138000，测试小区9栋9901室")
     assert "[已脱敏:验证码]" in s1 and "[已脱敏:口令]" in s1 and "138****8000" in s1 and "[已脱敏:住址房号]" in s1 and n1 >= 4, s1
 
@@ -665,7 +883,7 @@ def run_self_test() -> None:
                 "is_group": 0,
                 "local_type": 1,
                 "content_hash": "h1",
-                "safe_text": "原始消息",
+                "safe_text": "原始消息 100% 匹配测试_tag",
                 "redactions": 0,
             }
             c1 = apply_records_tx(conn, "run1", 1699990000, 1700001000, [r1], {"version": "4.2.1", "build": "270627"}, "r1.json")
@@ -675,11 +893,21 @@ def run_self_test() -> None:
             c2 = apply_records_tx(conn, "run2", 1699990000, 1700001000, [r1], {"version": "4.2.1", "build": "270627"}, "r2.json")
             assert c2["new"] == 0 and c2["duplicate"] == 1
 
-            # 版本变更 + 迟到消息
-            r1_upd = dict(r1, content_hash="h2", safe_text="修订消息")
-            r2 = dict(r1, msg_uid="srv:1002", server_id="1002", create_time=1700002000, content_hash="h3")
-            c3 = apply_records_tx(conn, "run3", 1699990000, 1700003000, [r1_upd, r2], {"version": "4.2.1", "build": "270627"}, "r3.json")
+            # 版本变更 + 迟到消息 + 历史全量标记
+            r1_upd = dict(r1, content_hash="h2", safe_text="修订消息 算力订单 950 100%测试_tag")
+            r2 = dict(r1, msg_uid="srv:1002", server_id="1002", create_time=1700002000, is_send=0, sender_id="wxid_a", sender_display="测试同事", content_hash="h3", safe_text="下周二开会确认")
+            c3 = apply_records_tx(conn, "run3", 0, 1700003000, [r1_upd, r2], {"version": "4.2.1", "build": "270627"}, "r3.json", mark_full_history=True)
             assert c3["new"] == 1 and c3["updated"] == 1 and get_watermark(conn) == 1700003000
+
+            # 关键词检索 + LIKE 特殊字符转义 + 上下文 + 覆盖度检测
+            sr1 = search_messages(conn, "算力 950", context=1)
+            assert sr1["total_matches"] == 1 and sr1["coverage"]["full_history_synced"] is True
+            assert len(sr1["matches"][0]["context_after"]) == 1
+
+            sr_esc = search_messages(conn, "100%测试_tag", exact=True)
+            assert sr_esc["total_matches"] == 1
+            sr_no_wildcard = search_messages(conn, "100X测试Ytag", exact=True)
+            assert sr_no_wildcard["total_matches"] == 0
 
             # 事务失败原子回滚验证
             bad = dict(r1, msg_uid=None)  # type: ignore
@@ -691,7 +919,7 @@ def run_self_test() -> None:
             assert get_watermark(conn) == 1700003000
         finally:
             conn.close()
-    print(json.dumps({"status": "self_test_passed", "checks": ["redaction", "first_ingest", "idempotent_replay", "revision_update", "atomic_rollback"]}, ensure_ascii=False))
+    print(json.dumps({"status": "self_test_passed", "checks": ["redaction", "first_ingest", "idempotent_replay", "revision_update", "search_and_escape", "atomic_rollback"]}, ensure_ascii=False))
 
 
 def run_doctor() -> Dict[str, Any]:
@@ -749,7 +977,18 @@ def run_doctor() -> Dict[str, Any]:
 
     xwechat_root = Path("~/Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files").expanduser()
     account_dirs = [p for p in xwechat_root.glob("wxid_*") if p.is_dir()] if xwechat_root.exists() else []
-    state_initialized = (STATE_DIR / "state.sqlite3").exists()
+    state_db_path = STATE_DIR / "state.sqlite3"
+    state_initialized = state_db_path.exists()
+    indexed_coverage: Optional[Dict[str, Any]] = None
+    if state_initialized:
+        try:
+            sconn = sqlite3.connect(str(state_db_path))
+            try:
+                indexed_coverage = get_index_coverage(sconn)
+            finally:
+                sconn.close()
+        except Exception:
+            indexed_coverage = None
 
     if sys.platform != "darwin":
         next_action = "unsupported_os_requires_macos"
@@ -796,27 +1035,43 @@ def run_doctor() -> Dict[str, Any]:
         "nt_db_readable_path": has_nt_db,
         "passphrase_or_keys_configured": bool(has_passphrase or has_keys_in_cfg),
         "state_db_initialized": state_initialized,
+        "indexed_coverage": indexed_coverage,
         "next_action": next_action,
         "recommended_commands": commands,
     }
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="轻量微信增量安全提取管线")
+    parser = argparse.ArgumentParser(description="轻量微信增量安全提取与全历史检索管线")
     parser.add_argument("--self-test", action="store_true", help="运行隔离合成回归与脱敏校验")
     sub = parser.add_subparsers(dest="cmd")
 
     sub.add_parser("doctor", help="体检从 0 到 1 所需环境与凭证状态（纯标准库，不泄密）")
 
-    p_sync = sub.add_parser("sync", help="执行一次增量或指定日期范围提取并更新安全视图")
+    p_sync = sub.add_parser("sync", help="执行增量、指定日期范围或全历史回填提取并更新安全视图")
     p_sync.add_argument("--date", type=str, default="", help="目标日期 YYYY-MM-DD（默认今日）")
-    p_sync.add_argument("--since", type=str, default="", help="起始日期 YYYY-MM-DD（覆盖默认水位回看）")
+    p_sync.add_argument("--since", type=str, default="", help="起始日期 YYYY-MM-DD 或 Unix 秒（覆盖默认水位回看）")
     p_sync.add_argument("--until", type=str, default="", help="截止日期 YYYY-MM-DD 或 Unix 秒")
+    p_sync.add_argument("--all", action="store_true", help="一次性同步全量历史消息入库以支持全历史关键词检索")
     p_sync.add_argument("--strict-build", action="store_true", help="微信构建号未登记时直接拦截退出")
     p_sync.add_argument("--no-phone-mask", action="store_true", help="不对 11 位手机号做中间四位打码")
 
     p_dig = sub.add_parser("digest", help="从本地已入库状态生成指定日期安全摘要")
     p_dig.add_argument("--date", type=str, default=dt.datetime.now(TZ).strftime("%Y-%m-%d"))
+
+    p_srch = sub.add_parser("search", help="在本地脱敏索引中检索全历史微信记录（纯标准库，毫秒级）")
+    p_srch.add_argument("keyword", nargs="?", default="", help="搜索关键词（空格分隔默认按 AND 匹配）")
+    p_srch.add_argument("--chat", type=str, default="", help="按会话/群名或 ID 过滤")
+    p_srch.add_argument("--sender", type=str, default="", help="按发送人显示名或 ID 过滤")
+    p_srch.add_argument("--since", type=str, default="", help="起始日期 YYYY-MM-DD 或 Unix 秒")
+    p_srch.add_argument("--until", type=str, default="", help="截止日期 YYYY-MM-DD 或 Unix 秒")
+    p_srch.add_argument("--self-only", action="store_true", help="只看我发送的消息")
+    p_srch.add_argument("--exact", action="store_true", help="按完整字面短语匹配（不拆空格）")
+    p_srch.add_argument("--regex", action="store_true", help="按正则表达式匹配（忽略大小写）")
+    p_srch.add_argument("--asc", action="store_true", help="按时间升序返回（默认最新在前）")
+    p_srch.add_argument("--limit", type=int, default=30, help="最多返回条数（默认 30，上限 500）")
+    p_srch.add_argument("--context", type=int, default=0, help="每条命中附带同会话前后 N 条上下文")
+    p_srch.add_argument("--md", action="store_true", help="输出人类可读的 Markdown 而非 JSON")
 
     args = parser.parse_args()
     if args.self_test:
@@ -857,13 +1112,35 @@ def main() -> None:
             }, ensure_ascii=False, indent=2))
             return
 
+        if args.cmd == "search":
+            res = search_messages(
+                conn,
+                args.keyword,
+                chat=args.chat,
+                sender=args.sender,
+                since=args.since,
+                until=args.until,
+                self_only=args.self_only,
+                exact=args.exact,
+                regex=args.regex,
+                asc=args.asc,
+                limit=args.limit,
+                context=args.context,
+            )
+            if args.md:
+                print(format_search_markdown(res))
+            else:
+                print(json.dumps(res, ensure_ascii=False, indent=2))
+            return
+
         now_ts = int(dt.datetime.now(TZ).timestamp())
         target_date = args.date or dt.datetime.now(TZ).strftime("%Y-%m-%d")
         wm = get_watermark(conn)
 
-        if args.since:
-            d_s = dt.date.fromisoformat(args.since)
-            since_ts = int(dt.datetime(d_s.year, d_s.month, d_s.day, 0, 0, 0, tzinfo=TZ).timestamp())
+        if args.all:
+            since_ts = 0
+        elif args.since:
+            since_ts = _parse_ts_bound(args.since, end_of_day=False)
         elif args.date:
             d_s = dt.date.fromisoformat(args.date)
             since_ts = max(0, int(dt.datetime(d_s.year, d_s.month, d_s.day, 0, 0, 0, tzinfo=TZ).timestamp()) - OVERLAP_SECONDS)
@@ -871,18 +1148,14 @@ def main() -> None:
             since_ts = max(0, (wm - OVERLAP_SECONDS) if wm else (now_ts - OVERLAP_SECONDS))
 
         if args.until:
-            if args.until.isdigit():
-                until_ts = int(args.until)
-            else:
-                d_u = dt.date.fromisoformat(args.until)
-                until_ts = min(now_ts, int(dt.datetime(d_u.year, d_u.month, d_u.day, 23, 59, 59, tzinfo=TZ).timestamp()))
-        elif args.date and args.date < dt.datetime.now(TZ).strftime("%Y-%m-%d"):
+            until_ts = min(now_ts, _parse_ts_bound(args.until, end_of_day=True))
+        elif args.date and args.date < dt.datetime.now(TZ).strftime("%Y-%m-%d") and not args.all:
             d_u = dt.date.fromisoformat(args.date)
             until_ts = int(dt.datetime(d_u.year, d_u.month, d_u.day, 23, 59, 59, tzinfo=TZ).timestamp())
         else:
             until_ts = now_ts
 
-        if until_ts - since_ts > MAX_WINDOW_SECONDS:
+        if not args.all and not args.since and until_ts - since_ts > MAX_WINDOW_SECONDS:
             since_ts = until_ts - MAX_WINDOW_SECONDS
 
         run_id = dt.datetime.now(TZ).strftime("%Y%m%d-%H%M%S")
@@ -894,9 +1167,17 @@ def main() -> None:
         build_info, records, warnings = extract_live_records(
             since_ts, until_ts, strict_build=args.strict_build, mask_phone=not args.no_phone_mask
         )
-        advance_wm = (not args.date) or (args.date == dt.datetime.now(TZ).strftime("%Y-%m-%d"))
+        advance_wm = args.all or (not args.date) or (args.date == dt.datetime.now(TZ).strftime("%Y-%m-%d"))
         counts = apply_records_tx(
-            conn, run_id, since_ts, until_ts, records, build_info, str(receipt_path), advance_watermark=advance_wm
+            conn,
+            run_id,
+            since_ts,
+            until_ts,
+            records,
+            build_info,
+            str(receipt_path),
+            advance_watermark=advance_wm,
+            mark_full_history=bool(args.all),
         )
         digest = build_daily_digest(conn, target_date)
         jpath, mpath = write_digest_files(digest, STATE_DIR)
